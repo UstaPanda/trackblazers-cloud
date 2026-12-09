@@ -1,10 +1,11 @@
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from analyzer import analyze_race_card_csv, extract_upload_id
-from function_app import process_blob_bytes
+from function_app import parse_blob_name_from_event, process_blob_bytes
 
 SAMPLE_CSV = (
     Path(__file__).resolve().parents[3]
@@ -16,6 +17,19 @@ SAMPLE_CSV = (
 def test_extract_upload_id():
     assert extract_upload_id("uploads/rc-abc123__scotton.csv") == "rc-abc123"
     assert extract_upload_id("rc-xyz789__race.csv") == "rc-xyz789"
+
+
+def test_parse_event_grid_blob_created_event():
+    event = json.dumps(
+        {
+            "eventType": "Microsoft.Storage.BlobCreated",
+            "subject": "/blobServices/default/containers/uploads/blobs/rc-123__scotton.csv",
+            "data": {
+                "url": "https://sttrackblazerstb01.blob.core.windows.net/uploads/rc-123__scotton.csv"
+            },
+        }
+    )
+    assert parse_blob_name_from_event(event) == "rc-123__scotton.csv"
 
 
 def test_analyze_real_catterick_sample_csv():

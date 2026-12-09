@@ -94,6 +94,45 @@ resource "azurerm_storage_container" "uploads" {
   container_access_type = "private"
 }
 
+resource "azurerm_storage_queue" "racecard_uploads" {
+  name                 = "racecard-uploads"
+  storage_account_name = azurerm_storage_account.data.name
+}
+
+# Storage connection string kept strictly inside Key Vault for KEDA queue scaling & Functions host
+resource "azurerm_key_vault_secret" "storage_connection_string" {
+  name         = "storage-connection-string"
+  value        = azurerm_storage_account.data.primary_connection_string
+  key_vault_id = azurerm_key_vault.main.id
+  depends_on   = [azurerm_role_assignment.terraform_kv_officer]
+}
+
+# Event Grid routes BlobCreated events from private container 'uploads/' to the Storage Queue
+resource "azurerm_eventgrid_system_topic" "storage" {
+  name                   = "evgt-${var.project_prefix}-${var.unique_suffix}"
+  resource_group_name    = azurerm_resource_group.main.name
+  location               = azurerm_resource_group.main.location
+  source_arm_resource_id = azurerm_storage_account.data.id
+  topic_type             = "Microsoft.Storage.StorageAccounts"
+}
+
+resource "azurerm_eventgrid_system_topic_event_subscription" "csv_uploaded" {
+  name                 = "evgs-racecard-csv-uploaded"
+  system_topic         = azurerm_eventgrid_system_topic.storage.name
+  resource_group_name  = azurerm_resource_group.main.name
+  included_event_types = ["Microsoft.Storage.BlobCreated"]
+
+  subject_filter {
+    subject_begins_with = "/blobServices/default/containers/uploads/blobs/"
+    subject_ends_with   = ".csv"
+  }
+
+  storage_queue_endpoint {
+    storage_account_id = azurerm_storage_account.data.id
+    queue_name         = azurerm_storage_queue.racecard_uploads.name
+  }
+}
+
 resource "azurerm_role_assignment" "workload_blob_owner" {
   scope                = azurerm_storage_account.data.id
   role_definition_name = "Storage Blob Data Owner"
@@ -211,53 +250,102 @@ resource "azurerm_container_app" "api" {
   ]
 }
 
-# Blob-triggered Python function (Linux Consumption)
-resource "azurerm_service_plan" "func" {
-  name                = "asp-${var.project_prefix}-func"
-  resource_group_name = azurerm_resource_group.main.name
-  location            = azurerm_resource_group.main.location
-  os_type             = "Linux"
-  sku_name            = "Y1"
-}
-
-resource "azurerm_linux_function_app" "processor" {
-  name                            = "func-${var.project_prefix}-${var.unique_suffix}"
-  resource_group_name             = azurerm_resource_group.main.name
-  location                        = azurerm_resource_group.main.location
-  service_plan_id                 = azurerm_service_plan.func.id
-  storage_account_name            = azurerm_storage_account.data.name
-  storage_uses_managed_identity   = true
-  key_vault_reference_identity_id = azurerm_user_assigned_identity.workload.id
-  https_only                      = true
+# Event-driven Azure Functions processor on Container Apps (scales 0 -> 1 via Event Grid + Queue)
+resource "azurerm_container_app" "processor" {
+  name                         = "func-${var.project_prefix}-${var.unique_suffix}"
+  container_app_environment_id = azurerm_container_app_environment.main.id
+  resource_group_name          = azurerm_resource_group.main.name
+  revision_mode                = "Single"
 
   identity {
     type         = "UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.workload.id]
   }
 
-  site_config {
-    application_stack {
-      python_version = "3.12"
-    }
+  secret {
+    name                = "gcp-firestore-sa-json"
+    key_vault_secret_id = azurerm_key_vault_secret.gcp_firestore_sa_json.versionless_id
+    identity            = azurerm_user_assigned_identity.workload.id
   }
 
-  app_settings = {
-    "FUNCTIONS_WORKER_RUNTIME"        = "python"
-    "AzureWebJobsFeatureFlags"        = "EnableWorkerIndexing"
-    "AzureWebJobsStorage__credential" = "managedidentity"
-    "AzureWebJobsStorage__clientId"   = azurerm_user_assigned_identity.workload.client_id
-    "GCP_PROJECT_ID"                  = var.gcp_project_id
-    "GCP_FIRESTORE_SA_JSON"           = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.gcp_firestore_sa_json.versionless_id})"
-    "ANALYSIS_SIGNING_KEY"            = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.analysis_signing_key.versionless_id})"
-    "SCM_DO_BUILD_DURING_DEPLOYMENT"  = "true"
+  secret {
+    name                = "analysis-signing-key"
+    key_vault_secret_id = azurerm_key_vault_secret.analysis_signing_key.versionless_id
+    identity            = azurerm_user_assigned_identity.workload.id
+  }
+
+  secret {
+    name                = "storage-connection-string"
+    key_vault_secret_id = azurerm_key_vault_secret.storage_connection_string.versionless_id
+    identity            = azurerm_user_assigned_identity.workload.id
+  }
+
+  template {
+    min_replicas = 0
+    max_replicas = 2
+
+    azure_queue_scale_rule {
+      name         = "racecard-uploads-queue"
+      queue_name   = azurerm_storage_queue.racecard_uploads.name
+      queue_length = 1
+
+      authentication {
+        secret_name       = "storage-connection-string"
+        trigger_parameter = "connection"
+      }
+    }
+
+    container {
+      name   = "processor"
+      image  = var.function_image
+      cpu    = 0.25
+      memory = "0.5Gi"
+
+      env {
+        name  = "FUNCTIONS_WORKER_RUNTIME"
+        value = "python"
+      }
+      env {
+        name  = "AzureWebJobsFeatureFlags"
+        value = "EnableWorkerIndexing"
+      }
+      env {
+        name        = "AzureWebJobsStorage"
+        secret_name = "storage-connection-string"
+      }
+      env {
+        name  = "AZURE_STORAGE_ACCOUNT_NAME"
+        value = azurerm_storage_account.data.name
+      }
+      env {
+        name  = "AZURE_STORAGE_CONTAINER"
+        value = azurerm_storage_container.uploads.name
+      }
+      env {
+        name  = "AZURE_CLIENT_ID"
+        value = azurerm_user_assigned_identity.workload.client_id
+      }
+      env {
+        name  = "GCP_PROJECT_ID"
+        value = var.gcp_project_id
+      }
+      env {
+        name        = "GCP_FIRESTORE_SA_JSON"
+        secret_name = "gcp-firestore-sa-json"
+      }
+      env {
+        name        = "ANALYSIS_SIGNING_KEY"
+        secret_name = "analysis-signing-key"
+      }
+    }
   }
 
   depends_on = [
     azurerm_role_assignment.workload_kv_user,
     azurerm_role_assignment.workload_blob_owner,
     azurerm_role_assignment.workload_queue_contributor,
-    azurerm_role_assignment.workload_storage_contributor,
     azurerm_key_vault_secret.gcp_firestore_sa_json,
     azurerm_key_vault_secret.analysis_signing_key,
+    azurerm_key_vault_secret.storage_connection_string,
   ]
 }

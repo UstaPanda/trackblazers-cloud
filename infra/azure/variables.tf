@@ -40,3 +40,9 @@ variable "backend_image" {
   default     = "mcr.microsoft.com/azuredocs/containerapps-helloworld:latest"
   description = "Container image URI on public ghcr.io for the FastAPI backend."
 }
+
+variable "function_image" {
+  type        = string
+  default     = "mcr.microsoft.com/azure-functions/python:4-python3.12"
+  description = "Container image URI on public ghcr.io for the Azure Functions racecard processor."
+}

@@ -11,7 +11,7 @@ output "container_app_name" {
 }
 
 output "function_app_name" {
-  value = azurerm_linux_function_app.processor.name
+  value = azurerm_container_app.processor.name
 }
 
 output "key_vault_name" {

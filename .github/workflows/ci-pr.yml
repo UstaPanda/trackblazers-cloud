@@ -39,6 +39,8 @@ jobs:
         run: |
           pip install -r requirements.txt
           pytest -v
+      - name: Verify function Dockerfile builds
+        run: docker build -t trackblazers-processor:pr-check ./functions/race_card_processor
 
   frontend-build:
     name: Frontend Typecheck & Build
@@ -127,6 +129,7 @@ jobs:
           TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
           TF_VAR_frontend_origin: "https://${{ vars.GCP_HOSTING_SITE_ID }}.web.app"
           TF_VAR_backend_image: "ghcr.io/${{ github.repository }}/backend:latest"
+          TF_VAR_function_image: "ghcr.io/${{ github.repository }}/processor:latest"
         run: |
           terraform fmt -check
           terraform init \

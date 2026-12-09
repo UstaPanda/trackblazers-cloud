@@ -11,41 +11,51 @@ permissions:
   packages: write
 
 jobs:
-  build-push-backend:
-    name: Build & Push Backend Image (GHCR)
+  build-push-images:
+    name: Build & Push Container Images (GHCR)
     runs-on: ubuntu-latest
     outputs:
-      image_tag: ${{ steps.meta.outputs.image_tag }}
+      backend_image: ${{ steps.meta.outputs.backend_image }}
+      function_image: ${{ steps.meta.outputs.function_image }}
     steps:
       - uses: actions/checkout@v4
-      - name: Compute lowercase GHCR image tag
+      - name: Compute lowercase GHCR image tags
         id: meta
         run: |
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           SHORT_SHA="${GITHUB_SHA::12}"
-          echo "repo_lower=${REPO_LOWER}" >> "$GITHUB_OUTPUT"
-          echo "image_tag=ghcr.io/${REPO_LOWER}/backend:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "image_latest=ghcr.io/${REPO_LOWER}/backend:latest" >> "$GITHUB_OUTPUT"
+          echo "backend_image=ghcr.io/${REPO_LOWER}/backend:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "backend_latest=ghcr.io/${REPO_LOWER}/backend:latest" >> "$GITHUB_OUTPUT"
+          echo "function_image=ghcr.io/${REPO_LOWER}/processor:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "function_latest=ghcr.io/${REPO_LOWER}/processor:latest" >> "$GITHUB_OUTPUT"
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build & Push Backend Docker Image
+      - name: Build & Push Backend & Azure Functions Images
         run: |
           docker build \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
-            -t "${{ steps.meta.outputs.image_tag }}" \
-            -t "${{ steps.meta.outputs.image_latest }}" \
+            -t "${{ steps.meta.outputs.backend_image }}" \
+            -t "${{ steps.meta.outputs.backend_latest }}" \
             ./backend
-          docker push "${{ steps.meta.outputs.image_tag }}"
-          docker push "${{ steps.meta.outputs.image_latest }}"
+          docker push "${{ steps.meta.outputs.backend_image }}"
+          docker push "${{ steps.meta.outputs.backend_latest }}"
+
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            -t "${{ steps.meta.outputs.function_image }}" \
+            -t "${{ steps.meta.outputs.function_latest }}" \
+            ./functions/race_card_processor
+          docker push "${{ steps.meta.outputs.function_image }}"
+          docker push "${{ steps.meta.outputs.function_latest }}"
 
   deploy-gcp-infra:
     name: Terraform Apply (Google Cloud)
     runs-on: ubuntu-latest
-    needs: build-push-backend
+    needs: build-push-images
     outputs:
       hosting_url: ${{ steps.tf_out.outputs.hosting_url }}
       hosting_site_id: ${{ steps.tf_out.outputs.hosting_site_id }}
@@ -90,9 +100,9 @@ jobs:
           echo "hosting_site_id=$(terraform output -raw firebase_hosting_site_id)" >> "$GITHUB_OUTPUT"
 
   deploy-azure-infra-and-function:
-    name: Terraform Apply & Function Deploy (Azure)
+    name: Terraform Apply (Azure)
     runs-on: ubuntu-latest
-    needs: [build-push-backend, deploy-gcp-infra]
+    needs: [build-push-images, deploy-gcp-infra]
     outputs:
       api_url: ${{ steps.tf_out.outputs.api_url }}
     steps:
@@ -120,7 +130,8 @@ jobs:
           TF_VAR_entra_client_id: ${{ vars.ENTRA_CLIENT_ID }}
           TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
           TF_VAR_frontend_origin: ${{ needs.deploy-gcp-infra.outputs.hosting_url }}
-          TF_VAR_backend_image: ${{ needs.build-push-backend.outputs.image_tag }}
+          TF_VAR_backend_image: ${{ needs.build-push-images.outputs.backend_image }}
+          TF_VAR_function_image: ${{ needs.build-push-images.outputs.function_image }}
         run: |
           terraform init \
             -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" \
@@ -132,17 +143,6 @@ jobs:
         working-directory: infra/azure
         run: |
           echo "api_url=$(terraform output -raw api_url)" >> "$GITHUB_OUTPUT"
-          echo "func_name=$(terraform output -raw function_app_name)" >> "$GITHUB_OUTPUT"
-          echo "rg_name=$(terraform output -raw resource_group_name)" >> "$GITHUB_OUTPUT"
-      - name: Package & Deploy Python Blob-Triggered Function
-        working-directory: functions/race_card_processor
-        run: |
-          zip -r /tmp/function.zip function_app.py analyzer.py host.json requirements.txt
-          az functionapp deployment source config-zip \
-            --resource-group "${{ steps.tf_out.outputs.rg_name }}" \
-            --name "${{ steps.tf_out.outputs.func_name }}" \
-            --src /tmp/function.zip \
-            --build-remote true
 
   deploy-frontend-firebase:
     name: Build & Deploy Web UI (GCP Firebase Hosting)
