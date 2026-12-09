@@ -116,6 +116,8 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Ensure Microsoft.App resource provider is registered
+        run: az provider register --namespace Microsoft.App --wait
       - name: Terraform Init & Apply (Azure)
         working-directory: infra/azure
         env:

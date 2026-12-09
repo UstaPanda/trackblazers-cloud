@@ -95,8 +95,8 @@ resource "azurerm_storage_container" "uploads" {
 }
 
 resource "azurerm_storage_queue" "racecard_uploads" {
-  name                 = "racecard-uploads"
-  storage_account_name = azurerm_storage_account.data.name
+  name               = "racecard-uploads"
+  storage_account_id = azurerm_storage_account.data.id
 }
 
 # Storage connection string kept strictly inside Key Vault for KEDA queue scaling & Functions host
