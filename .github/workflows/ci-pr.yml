@@ -1,0 +1,135 @@
+name: PR Checks & Terraform Plan (OIDC)
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  backend-tests:
+    name: Backend Tests & Docker Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies & run pytest
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt
+          pytest -v
+      - name: Verify backend Dockerfile builds
+        run: docker build -t trackblazers-backend:pr-check ./backend
+
+  function-tests:
+    name: Azure Function Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install function dependencies & run pytest
+        working-directory: functions/race_card_processor
+        run: |
+          pip install -r requirements.txt
+          pytest -v
+
+  frontend-build:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install & build SPA
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: "https://example.invalid"
+          VITE_ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID || '00000000-0000-0000-0000-000000000000' }}
+          VITE_ENTRA_TENANT_ID: ${{ vars.ENTRA_TENANT_ID || 'common' }}
+          VITE_GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID || '' }}
+        run: |
+          npm install
+          npm run build
+
+  terraform-plan-gcp:
+    name: Terraform Plan (Google Cloud via OIDC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - name: Azure OIDC Login (for Terraform Remote State)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Google Cloud OIDC Login (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SERVICE_ACCOUNT }}
+      - name: Terraform fmt, init, validate & plan (GCP)
+        working-directory: infra/gcp
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+          TF_VAR_gcp_region: ${{ vars.GCP_REGION || 'us-central1' }}
+          TF_VAR_hosting_site_id: ${{ vars.GCP_HOSTING_SITE_ID }}
+        run: |
+          terraform fmt -check
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}" \
+            -backend-config="container_name=tfstate"
+          terraform validate
+          terraform plan -no-color
+
+  terraform-plan-azure:
+    name: Terraform Plan (Azure via OIDC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - name: Azure OIDC Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Terraform fmt, init, validate & plan (Azure)
+        working-directory: infra/azure
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_location: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+          TF_VAR_unique_suffix: ${{ vars.AZURE_UNIQUE_SUFFIX }}
+          TF_VAR_entra_tenant_id: ${{ vars.ENTRA_TENANT_ID }}
+          TF_VAR_entra_client_id: ${{ vars.ENTRA_CLIENT_ID }}
+          TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+          TF_VAR_frontend_origin: "https://${{ vars.GCP_HOSTING_SITE_ID }}.web.app"
+          TF_VAR_backend_image: "ghcr.io/${{ github.repository }}/backend:latest"
+        run: |
+          terraform fmt -check
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}" \
+            -backend-config="container_name=tfstate"
+          terraform validate
+          terraform plan -no-color

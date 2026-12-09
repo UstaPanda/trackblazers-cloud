@@ -1,0 +1,174 @@
+name: Deploy Multi-Cloud (Azure + GCP via OIDC)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  packages: write
+
+jobs:
+  build-push-backend:
+    name: Build & Push Backend Image (GHCR)
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute lowercase GHCR image tag
+        id: meta
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA="${GITHUB_SHA::12}"
+          echo "repo_lower=${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=ghcr.io/${REPO_LOWER}/backend:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_latest=ghcr.io/${REPO_LOWER}/backend:latest" >> "$GITHUB_OUTPUT"
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & Push Backend Docker Image
+        run: |
+          docker build -t "${{ steps.meta.outputs.image_tag }}" -t "${{ steps.meta.outputs.image_latest }}" ./backend
+          docker push "${{ steps.meta.outputs.image_tag }}"
+          docker push "${{ steps.meta.outputs.image_latest }}"
+
+  deploy-gcp-infra:
+    name: Terraform Apply (Google Cloud)
+    runs-on: ubuntu-latest
+    needs: build-push-backend
+    outputs:
+      hosting_url: ${{ steps.tf_out.outputs.hosting_url }}
+      hosting_site_id: ${{ steps.tf_out.outputs.hosting_site_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - name: Azure OIDC Login (for Terraform Remote State)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Google Cloud OIDC Login
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SERVICE_ACCOUNT }}
+      - name: Terraform Init & Apply (GCP)
+        working-directory: infra/gcp
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+          TF_VAR_gcp_region: ${{ vars.GCP_REGION || 'us-central1' }}
+          TF_VAR_hosting_site_id: ${{ vars.GCP_HOSTING_SITE_ID }}
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}" \
+            -backend-config="container_name=tfstate"
+          terraform apply -auto-approve -no-color
+      - name: Export GCP Outputs
+        id: tf_out
+        working-directory: infra/gcp
+        run: |
+          echo "hosting_url=$(terraform output -raw firebase_hosting_url)" >> "$GITHUB_OUTPUT"
+          echo "hosting_site_id=$(terraform output -raw firebase_hosting_site_id)" >> "$GITHUB_OUTPUT"
+
+  deploy-azure-infra-and-function:
+    name: Terraform Apply & Function Deploy (Azure)
+    runs-on: ubuntu-latest
+    needs: [build-push-backend, deploy-gcp-infra]
+    outputs:
+      api_url: ${{ steps.tf_out.outputs.api_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - name: Azure OIDC Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Terraform Init & Apply (Azure)
+        working-directory: infra/azure
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_location: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+          TF_VAR_unique_suffix: ${{ vars.AZURE_UNIQUE_SUFFIX }}
+          TF_VAR_entra_tenant_id: ${{ vars.ENTRA_TENANT_ID }}
+          TF_VAR_entra_client_id: ${{ vars.ENTRA_CLIENT_ID }}
+          TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+          TF_VAR_frontend_origin: ${{ needs.deploy-gcp-infra.outputs.hosting_url }}
+          TF_VAR_backend_image: ${{ needs.build-push-backend.outputs.image_tag }}
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}" \
+            -backend-config="container_name=tfstate"
+          terraform apply -auto-approve -no-color
+      - name: Export Azure Outputs
+        id: tf_out
+        working-directory: infra/azure
+        run: |
+          echo "api_url=$(terraform output -raw api_url)" >> "$GITHUB_OUTPUT"
+          echo "func_name=$(terraform output -raw function_app_name)" >> "$GITHUB_OUTPUT"
+          echo "rg_name=$(terraform output -raw resource_group_name)" >> "$GITHUB_OUTPUT"
+      - name: Package & Deploy Python Blob-Triggered Function
+        working-directory: functions/race_card_processor
+        run: |
+          zip -r /tmp/function.zip function_app.py analyzer.py host.json requirements.txt
+          az functionapp deployment source config-zip \
+            --resource-group "${{ steps.tf_out.outputs.rg_name }}" \
+            --name "${{ steps.tf_out.outputs.func_name }}" \
+            --src /tmp/function.zip \
+            --build-remote true
+
+  deploy-frontend-firebase:
+    name: Build & Deploy Web UI (GCP Firebase Hosting)
+    runs-on: ubuntu-latest
+    needs: [deploy-gcp-infra, deploy-azure-infra-and-function]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Google Cloud OIDC Login (for Firebase Hosting)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SERVICE_ACCOUNT }}
+      - name: Build TrackBlazer Cloud SPA
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ${{ needs.deploy-azure-infra-and-function.outputs.api_url }}
+          VITE_ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
+          VITE_ENTRA_TENANT_ID: ${{ vars.ENTRA_TENANT_ID }}
+          VITE_GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
+        run: |
+          npm install
+          npm run build
+      - name: Deploy SPA to Firebase Hosting via GCP OIDC
+        working-directory: frontend
+        run: |
+          SITE_ID="${{ needs.deploy-gcp-infra.outputs.hosting_site_id }}"
+          jq --arg site "$SITE_ID" '.hosting.site = $site' firebase.json > firebase.tmp.json
+          mv firebase.tmp.json firebase.json
+          npx --yes firebase-tools deploy \
+            --only hosting \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --non-interactive
