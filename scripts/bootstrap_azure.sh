@@ -25,7 +25,7 @@ TENANT_ID="$(az account show --query tenantId -o tsv)"
 STATE_RG="rg-trackblazers-tfstate"
 STATE_SA="sttrackblazerstf${UNIQUE_SUFFIX}"
 
-echo "=== 1/4: Creating $5 USD Azure Budget Alert ==="
+echo "=== 1/4: Creating \$5 USD Azure Budget Alert ==="
 START_DATE="$(date -u +%Y-%m-01)"
 END_DATE="$(date -u -d '+1 year' +%Y-%m-01 2>/dev/null || echo '2027-12-01')"
 az consumption budget create \
@@ -36,7 +36,7 @@ az consumption budget create \
   --start-date "${START_DATE}" \
   --end-date "${END_DATE}" \
   --notifications "{\"Actual_80\":{\"enabled\":true,\"operator\":\"GreaterThan\",\"threshold\":80,\"contactEmails\":[\"${ALERT_EMAIL}\"]}}" \
-  >/dev/null 2>&1 || echo "Note: If az consumption budget is unsupported on this subscription type, set a $5 budget alert in Azure Portal -> Cost Management -> Budgets."
+  >/dev/null 2>&1 || echo "Note: If az consumption budget is unsupported on this subscription type, set a \$5 budget alert in Azure Portal -> Cost Management -> Budgets."
 
 echo "=== 2/4: Creating Terraform Remote State Storage ==="
 az group create --name "${STATE_RG}" --location "${LOCATION}" -o none
