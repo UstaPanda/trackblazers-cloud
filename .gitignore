@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+dist/
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+tfplan
+
+# Secrets & Cloud Credentials (NEVER commit)
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+*.pem
+*.key
+*.pfx
+local.settings.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
