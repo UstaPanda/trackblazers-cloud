@@ -71,6 +71,30 @@ gcloud iam service-accounts add-iam-policy-binding "${CI_SA_EMAIL}" \
 
 WIF_PROVIDER="projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/providers/${PROVIDER_ID}"
 
+# Optional: if AZURE_TENANT_ID and AZURE_WORKLOAD_CLIENT_ID are provided,
+# configure keyless Azure Managed Identity -> GCP Firestore Workload Identity Federation.
+if [ -n "${AZURE_TENANT_ID:-}" ] && [ -n "${AZURE_WORKLOAD_CLIENT_ID:-}" ]; then
+  echo "=== 4/4: Configuring Azure -> GCP Workload Identity Federation (Keyless Firestore) ==="
+  gcloud iam workload-identity-pools create "azure-oidc-pool" \
+    --location="global" \
+    --display-name="Azure Managed Identity OIDC Pool" 2>/dev/null || true
+
+  gcloud iam workload-identity-pools providers create-oidc "azure-entra-provider" \
+    --location="global" \
+    --workload-identity-pool="azure-oidc-pool" \
+    --display-name="Azure Entra ID Provider" \
+    --issuer-uri="https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0" \
+    --allowed-audiences="api://AzureADTokenExchange,fb60f99c-7a34-4190-8149-302f77469936" \
+    --attribute-mapping="google.subject=assertion.sub,attribute.appid=assertion.azp" \
+    --attribute-condition="assertion.azp == '${AZURE_WORKLOAD_CLIENT_ID}'" 2>/dev/null || true
+
+  gcloud iam service-accounts add-iam-policy-binding \
+    "trackblazers-azure-bridge@${GCP_PROJECT_ID}.iam.gserviceaccount.com" \
+    --role="roles/iam.workloadIdentityUser" \
+    --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/azure-oidc-pool/attribute.appid/${AZURE_WORKLOAD_CLIENT_ID}" \
+    --quiet >/dev/null 2>&1 || true
+fi
+
 echo ""
 echo "=== Google Cloud Bootstrap Complete! Set these GitHub Repository Variables ==="
 echo "GCP_PROJECT_ID=${GCP_PROJECT_ID}"
