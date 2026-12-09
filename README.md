@@ -4,7 +4,7 @@ Multi-cloud horse racing registry and racecard CSV analyzer built on **Microsoft
 
 - **Demo video:** *(link to be added)*
 - **Live app:** `https://trackblazers-cloud-517122.web.app`
-- **API:** *(updated after deployment)*
+- **API:** `https://ca-trackblazers-api.proudsand-18b0b882.eastus2.azurecontainerapps.io`
 
 ## Architecture
 
@@ -21,7 +21,8 @@ flowchart LR
     ACA -->|"CSV upload / SAS"| Blob["Azure: Blob Storage (Private)"]
     ACA -->|"Races & reports"| FS["GCP: Cloud Firestore"]
 
-    Blob -->|"Blob trigger"| Func["Azure: Functions (Python)"]
+    Blob -->|"Event Grid (BlobCreated)"| Queue["Azure: Storage Queue"]
+    Queue -->|"Queue trigger (scale 0->1)"| Func["Azure: Functions on Container Apps (Python)"]
     Func -->|"Key Vault refs"| AKV
     Func -->|"Write report"| FS
 ```
@@ -35,7 +36,7 @@ flowchart LR
 | Backend API | Microsoft Azure | Container Apps (Consumption, `min_replicas = 0`) | Scales to zero when idle and pulls public `ghcr.io` images without paying for ACR. |
 | Auth | Microsoft Azure | Microsoft Entra ID | SPA signs in with MSAL; FastAPI verifies the RS256 Bearer token against Microsoft JWKS. |
 | Object storage | Microsoft Azure | Blob Storage (private container `uploads`) | Stores uploaded CSV files privately; downloads use 5-minute User-Delegation SAS URLs. |
-| Serverless function | Microsoft Azure | Azure Functions (Linux Consumption, Python 3.12) | Triggered directly by Blob uploads in `uploads/`, parses racecard stats (overround, implied win probabilities, RPR averages), signs the summary, and writes it to GCP Firestore. |
+| Serverless function | Microsoft Azure | Azure Functions on Container Apps (Python 3.12, `min_replicas = 0`) | Triggered by Azure Event Grid (`Microsoft.Storage.BlobCreated`) via Storage Queue (`racecard-uploads`) with KEDA queue scaling from 0 to 1. Parses racecard stats (overround, implied win probabilities, RPR averages), signs the summary, and writes it to GCP Firestore. |
 | Secrets | Microsoft Azure | Key Vault (RBAC + Managed Identity) | Holds the GCP Firestore service account JSON and HMAC signing key; injected via Key Vault references rather than plain app settings. |
 | Analytics | Google | Google Analytics 4 | Tracks page views and custom events (`entra_sign_in`, `create_race_entry`, `delete_race_entry`, `upload_race_card`, `download_sas_csv`). |
 | IaC | Both | Terraform (`infra/gcp`, `infra/azure`) | Separate stack per cloud with remote state stored in Azure Storage (`azure.tfstate` and `gcp.tfstate`). |
@@ -44,7 +45,7 @@ flowchart LR
 ### Cross-cloud flow
 1. The SPA hosted on **GCP Firebase Hosting** calls the **Azure Container Apps** API with an Entra ID JWT.
 2. The **Azure Container Apps** API reads and writes race documents and analysis records in **GCP Cloud Firestore** using the service account stored in **Azure Key Vault**.
-3. Uploading a CSV to private **Azure Blob Storage** fires the **Azure Function**, which computes racecard metrics and writes the completed report back to **GCP Cloud Firestore**.
+3. Uploading a CSV to private **Azure Blob Storage** fires an **Azure Event Grid (`BlobCreated`)** event into the `racecard-uploads` **Storage Queue**, waking the scale-to-zero **Azure Functions** processor to compute racecard metrics and write the completed report back to **GCP Cloud Firestore**.
 
 ## Manual / bootstrap setup
 
@@ -101,7 +102,8 @@ terraform -chdir=infra/gcp destroy
 | Cloud Firestore | GCP | Free tier (1 GiB, 50k R / 20k W daily) | $0.00 |
 | Google Analytics 4 | Google | Free | $0.00 |
 | Container Apps | Azure | Consumption free grant (`min_replicas = 0`) | $0.00 |
-| Azure Functions | Azure | Linux Consumption Y1 (1M free exec/mo) | $0.00 |
+| Azure Functions (Container Apps) | Azure | Consumption free grant (`min_replicas = 0`, KEDA queue) | $0.00 |
+| Event Grid + Storage Queue | Azure | 100k free Event Grid ops/mo | $0.00 |
 | Blob Storage + TF state | Azure | Standard LRS (<10 MB) | ~$0.01 |
 | Key Vault | Azure | Standard ($0.03 / 10k ops) | ~$0.00 |
 | Log Analytics | Azure | Free 5 GB/mo | $0.00 |
