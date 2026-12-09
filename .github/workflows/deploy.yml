@@ -64,6 +64,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.10.5"
+          terraform_wrapper: false
       - name: Azure OIDC Login (for Terraform Remote State)
         uses: azure/login@v2
         with:
@@ -76,6 +77,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_CI_SERVICE_ACCOUNT }}
       - name: Terraform Init & Apply (GCP)
+        id: tf_out
         working-directory: infra/gcp
         env:
           ARM_USE_OIDC: "true"
@@ -92,10 +94,6 @@ jobs:
             -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}" \
             -backend-config="container_name=tfstate"
           terraform apply -auto-approve -no-color
-      - name: Export GCP Outputs
-        id: tf_out
-        working-directory: infra/gcp
-        run: |
           echo "hosting_url=$(terraform output -raw firebase_hosting_url)" >> "$GITHUB_OUTPUT"
           echo "hosting_site_id=$(terraform output -raw firebase_hosting_site_id)" >> "$GITHUB_OUTPUT"
 
@@ -110,6 +108,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.10.5"
+          terraform_wrapper: false
       - name: Azure OIDC Login
         uses: azure/login@v2
         with:
@@ -119,6 +118,7 @@ jobs:
       - name: Ensure Microsoft.App resource provider is registered
         run: az provider register --namespace Microsoft.App --wait
       - name: Terraform Init & Apply (Azure)
+        id: tf_out
         working-directory: infra/azure
         env:
           ARM_USE_OIDC: "true"
@@ -140,10 +140,6 @@ jobs:
             -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}" \
             -backend-config="container_name=tfstate"
           terraform apply -auto-approve -no-color
-      - name: Export Azure Outputs
-        id: tf_out
-        working-directory: infra/azure
-        run: |
           echo "api_url=$(terraform output -raw api_url)" >> "$GITHUB_OUTPUT"
 
   deploy-frontend-firebase:
