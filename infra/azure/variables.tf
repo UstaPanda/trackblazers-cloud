@@ -30,6 +30,12 @@ variable "gcp_project_id" {
   description = "Google Cloud Project ID hosting Cloud Firestore and Firebase Hosting."
 }
 
+variable "gcp_project_number" {
+  type        = string
+  default     = "683088195753"
+  description = "Google Cloud Project Number for Azure-to-GCP Workload Identity Federation."
+}
+
 variable "frontend_origin" {
   type        = string
   description = "Allowed frontend origin URL on Google Cloud Firebase Hosting (e.g. https://site.web.app)."

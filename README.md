@@ -37,7 +37,7 @@ flowchart LR
 | Auth | Microsoft Azure | Microsoft Entra ID | SPA signs in with MSAL; FastAPI verifies the RS256 Bearer token against Microsoft JWKS. |
 | Object storage | Microsoft Azure | Blob Storage (private container `uploads`) | Stores uploaded CSV files privately; downloads use 5-minute User-Delegation SAS URLs. |
 | Serverless function | Microsoft Azure | Azure Functions on Container Apps (Python 3.12, `min_replicas = 0`) | Triggered by Azure Event Grid (`Microsoft.Storage.BlobCreated`) via Storage Queue (`racecard-uploads`) with KEDA queue scaling from 0 to 1. Parses racecard stats (overround, implied win probabilities, RPR averages), signs the summary, and writes it to GCP Firestore. |
-| Secrets | Microsoft Azure | Key Vault (RBAC + Managed Identity) | Holds the GCP Firestore service account JSON and HMAC signing key; injected via Key Vault references rather than plain app settings. |
+| Secrets | Microsoft Azure | Key Vault (RBAC + Managed Identity) | Holds the HMAC signing key, Storage Queue connection string, and GCP Workload Identity Federation config; injected via Managed Identity Key Vault references rather than plain app settings (zero static GCP keys). |
 | Analytics | Google | Google Analytics 4 | Tracks page views and custom events (`entra_sign_in`, `create_race_entry`, `delete_race_entry`, `upload_race_card`, `download_sas_csv`). |
 | IaC | Both | Terraform (`infra/gcp`, `infra/azure`) | Separate stack per cloud with remote state stored in Azure Storage (`azure.tfstate` and `gcp.tfstate`). |
 | CI/CD | GitHub Actions | OIDC (Azure Federated Credentials + GCP WIF) | PRs run tests, frontend build, Docker check, and `terraform plan`; merges to `main` deploy both clouds. |
@@ -56,7 +56,7 @@ All application resources are created by Terraform (`infra/gcp/` and `infra/azur
 3. **Microsoft Entra ID login app registration:** Created once during Azure bootstrap so the CI/CD OIDC principal does not require directory-wide Microsoft Graph write permissions.
 4. **Google Analytics 4 property:** Created in the GA4 dashboard to get the public `G-XXXXXXXXXX` measurement ID.
 5. **Budget alert ($5/month on Azure):** Created before deploying infrastructure (GCP project runs on the no-billing Spark tier, so GCP spend is capped at $0).
-6. **Bridge secret sync (`scripts/sync_bridge_secret.sh`):** Writes the GCP Firestore service account key directly into Azure Key Vault so the key is never committed to Git or placed in `.tfvars`.
+6. **Cross-cloud Azure → GCP Workload Identity Federation (`azure-oidc-pool`):** Created once in GCP IAM so Azure Managed Identity exchanges Entra ID OIDC tokens directly for short-lived Firestore tokens without ever creating static GCP service account keys.
 
 ## Deployment
 
@@ -82,11 +82,7 @@ cd ../../frontend && npm install && npm run build
    bash scripts/bootstrap_gcp.sh
    ```
 3. Add the printed non-secret IDs (plus `GA4_MEASUREMENT_ID`) as GitHub Repository Variables under **Settings -> Secrets and variables -> Actions -> Variables**.
-4. Open a Pull Request to `main` to verify tests and `terraform plan`, then merge to `main` to deploy both stacks, the Azure Function, and the Firebase Hosting frontend.
-5. Sync the Firestore bridge key into Azure Key Vault once:
-   ```bash
-   GCP_PROJECT_ID="<gcp-project-id>" KEY_VAULT_NAME="kv-trackblazers-tb01" bash scripts/sync_bridge_secret.sh
-   ```
+4. Open a Pull Request to `main` to verify tests and `terraform plan`, then merge to `main` to deploy both stacks, both Container Apps (API + Azure Functions processor), and the Firebase Hosting frontend.
 
 ### Cleanup
 ```bash

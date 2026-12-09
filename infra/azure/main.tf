@@ -63,17 +63,19 @@ resource "azurerm_key_vault_secret" "analysis_signing_key" {
   depends_on   = [azurerm_role_assignment.terraform_kv_officer]
 }
 
-# Placeholder slot populated out-of-band by scripts/sync_bridge_secret.sh
-# so real GCP Service Account private keys never enter Git or tfvars.
+# Keyless Azure -> GCP Workload Identity Federation config stored in Key Vault
+# (Zero static GCP service account private keys anywhere)
 resource "azurerm_key_vault_secret" "gcp_firestore_sa_json" {
-  name         = "gcp-firestore-sa-json"
-  value        = "{\"placeholder\":true}"
+  name = "gcp-firestore-sa-json"
+  value = jsonencode({
+    type                              = "azure_wif"
+    project_id                        = var.gcp_project_id
+    azure_audience                    = "api://AzureADTokenExchange"
+    audience                          = "//iam.googleapis.com/projects/${var.gcp_project_number}/locations/global/workloadIdentityPools/azure-oidc-pool/providers/azure-entra-provider"
+    service_account_impersonation_url = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/trackblazers-azure-bridge@${var.gcp_project_id}.iam.gserviceaccount.com:generateAccessToken"
+  })
   key_vault_id = azurerm_key_vault.main.id
   depends_on   = [azurerm_role_assignment.terraform_kv_officer]
-
-  lifecycle {
-    ignore_changes = [value]
-  }
 }
 
 # Private Blob Storage for uploaded racecard CSVs

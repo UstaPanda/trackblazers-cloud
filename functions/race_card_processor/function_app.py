@@ -2,11 +2,13 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 import azure.functions as func
 from azure.identity import DefaultAzureCredential, ManagedIdentityCredential
 from azure.storage.blob import BlobServiceClient
+from google.auth import identity_pool
 from google.cloud import firestore
 from google.oauth2 import service_account
 
@@ -15,12 +17,44 @@ from analyzer import analyze_race_card_csv, extract_upload_id
 app = func.FunctionApp()
 
 
+class _AzureManagedIdentitySupplier(identity_pool.SubjectTokenSupplier):
+    def __init__(self, azure_client_id: str, azure_audience: str = "api://AzureADTokenExchange"):
+        self._audience = azure_audience
+        self._credential = (
+            ManagedIdentityCredential(client_id=azure_client_id)
+            if azure_client_id
+            else DefaultAzureCredential()
+        )
+
+    def get_subject_token(self, context: Any, request: Any) -> str:
+        return self._credential.get_token(self._audience).token
+
+
 def _get_firestore_client() -> firestore.Client:
     sa_json = os.environ.get("GCP_FIRESTORE_SA_JSON", "").strip()
     if not sa_json:
         raise RuntimeError("GCP_FIRESTORE_SA_JSON Key Vault secret is missing.")
     info = json.loads(sa_json)
-    creds = service_account.Credentials.from_service_account_info(info)
+    azure_client_id = os.environ.get("AZURE_CLIENT_ID", "").strip()
+    if info.get("type") == "azure_wif":
+        supplier = _AzureManagedIdentitySupplier(
+            azure_client_id=azure_client_id,
+            azure_audience=info.get("azure_audience", "api://AzureADTokenExchange"),
+        )
+        creds: Any = identity_pool.Credentials(
+            audience=info["audience"],
+            subject_token_type="urn:ietf:params:oauth:token-type:jwt",
+            token_url="https://sts.googleapis.com/v1/token",
+            subject_token_supplier=supplier,
+            service_account_impersonation_url=info["service_account_impersonation_url"],
+            scopes=[
+                "https://www.googleapis.com/auth/datastore",
+                "https://www.googleapis.com/auth/cloud-platform",
+            ],
+        )
+    else:
+        creds = service_account.Credentials.from_service_account_info(info)
+
     project_id = os.environ.get("GCP_PROJECT_ID", "").strip() or info.get("project_id")
     return firestore.Client(project=project_id, credentials=creds)
 
@@ -48,11 +82,9 @@ def parse_blob_name_from_event(event_body: str) -> str | None:
     if isinstance(payload, list) and payload:
         payload = payload[0]
 
-    # Direct JSON format fallback: {"blob_name": "..."}
     if isinstance(payload, dict) and payload.get("blob_name"):
         return str(payload["blob_name"])
 
-    # Azure Event Grid BlobCreated schema
     data = payload.get("data", {}) if isinstance(payload, dict) else {}
     blob_url = str(data.get("url", ""))
     if blob_url:
