@@ -2,7 +2,7 @@
 
 Multi-cloud horse racing registry and racecard CSV analyzer built on **Microsoft Azure** and **Google Cloud**.
 
-- **Demo video:** *(link to be added)*
+- **Demo video:** [Watch on YouTube (08:59)](https://www.youtube.com/watch?v=-W5jRvcqReE)
 - **Live app:** `https://trackblazers-cloud-517122.web.app`
 - **API:** `https://ca-trackblazers-api.proudsand-18b0b882.eastus2.azurecontainerapps.io`
 
@@ -44,7 +44,7 @@ flowchart LR
 
 ### Cross-cloud flow
 1. The SPA hosted on **GCP Firebase Hosting** calls the **Azure Container Apps** API with an Entra ID JWT.
-2. The **Azure Container Apps** API reads and writes race documents and analysis records in **GCP Cloud Firestore** using the service account stored in **Azure Key Vault**.
+2. The **Azure Container Apps** API reads and writes race documents and analysis records in **GCP Cloud Firestore** via keyless Workload Identity Federation (Azure Managed Identity exchanging Entra ID OIDC tokens for short-lived GCP tokens, using the WIF config referenced from **Azure Key Vault**).
 3. Uploading a CSV to private **Azure Blob Storage** fires an **Azure Event Grid (`BlobCreated`)** event into the `racecard-uploads` **Storage Queue**, waking the scale-to-zero **Azure Functions** processor to compute racecard metrics and write the completed report back to **GCP Cloud Firestore**.
 
 ## Manual / bootstrap setup
@@ -106,7 +106,13 @@ terraform -chdir=infra/gcp destroy
 | **Total** | | **Budget alert: $5** | **<$0.20** |
 
 ### Actual cost
-*(Screenshots of Azure Cost Management + budget alert and GCP billing status will be added here after deployment.)*
+
+- **Microsoft Azure:** **$0.27** total over 3 days of live deployment and testing (with a **$5.00/month** budget alert configured before deployment). Almost all of the $0.27 came from testing Azure Monitor Observability Agent queries; the scale-to-zero app resources (`Container Apps`, `Functions`, `Blob Storage`, `Key Vault`, `Event Grid`, `Storage Queue`) cost under $0.02 total.
+- **Google Cloud:** **$0.00** (billing disabled on the Spark free tier for Firebase Hosting and Cloud Firestore).
+
+![Azure Cost Management and $5 budget alert](docs/azure_cost_actual.png)
+
+![Google Cloud billing disabled ($0)](docs/gcp_billing_zero.png)
 
 ## Author
 
